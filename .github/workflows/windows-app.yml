@@ -1,11 +1,11 @@
-# Build the 64-bit Windows app, test it end to end, and keep the zip as a
-# workflow artifact.
+# Build the 64-bit Windows packages (portable zip and MSI installer), test them
+# end to end, and keep both as workflow artifacts.
 #
 # Run by hand only. Left as it is, it never touches a release. When the
 # maintainer names a release (a draft is fine) in the "release" box, the tested
-# file is also attached to that release, which saves moving it through the
-# maintainer's own machine. Nothing is attached if the test fails.
-# The program is not signed.
+# files are attached to that release, which saves moving them through the
+# maintainer's own machine. Nothing is attached if the tests fail.
+# The packages are not digitally signed.
 
 name: Windows app
 
@@ -13,18 +13,19 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Release tag to attach the file to (empty: keep it as a workflow artifact only)"
+        description: "Release tag to attach the files to (empty: keep them as workflow artifacts only)"
         required: false
         default: ""
 
-# Writing is needed only to attach the file to a release the maintainer named.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   zip:
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       # The app shows its version; for a release that is the release's name.
       OPENSUITE_BUILD: ${{ inputs.release }}
@@ -32,24 +33,78 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Ensure WiX Toolset is available for MSI packaging
+        shell: pwsh
+        run: |
+          if (Get-Command wix.exe -ErrorAction SilentlyContinue) { exit 0 }
+          if (Get-Command candle.exe -ErrorAction SilentlyContinue) { exit 0 }
+          $wixBin = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($wixBin) {
+            $wixBin.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            exit 0
+          }
+          choco install wixtoolset -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install wixtoolset failed with exit code $LASTEXITCODE" }
+          $wixBin = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wixBin) { throw "WiX Toolset install did not provide candle.exe" }
+          $wixBin.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Fetch the pinned JDK, scan engine and browser
         run: ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
 
-      - name: Package OpenSuite.exe and the zip
-        run: ./package-windows.sh
+      - name: Package OpenSuite.exe, portable zip, and MSI installer
+        run: ./package-windows.sh --msi
 
-      - name: Test the app end to end
+      - name: Test the portable app end to end
         shell: pwsh
         run: tools\smoke-test-windows.ps1
 
-      # Kept even when the test above fails, so the package can be looked at.
-      - uses: actions/upload-artifact@v4
+      - name: Test MSI install, Start Menu integration, smoke test, and clean uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path 'dist\opensuite-windows-x64.msi').Path
+          $installDir = "${env:ProgramFiles}\OpenSuite"
+          $menuLink = "${env:ProgramData}\Microsoft\Windows\Start Menu\Programs\Open Suite\OpenSuite.lnk"
+          $userDir = Join-Path $env:USERPROFILE '.opensuite'
+          New-Item -ItemType Directory -Force $userDir | Out-Null
+          $marker = Join-Path $userDir 'keep-marker'
+          Set-Content -NoNewline -Path $marker -Value 'keep-me'
+
+          $installLog = Join-Path $env:TEMP 'opensuite-msi-install.log'
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$installLog`""
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path $installLog) { Get-Content -Tail 80 $installLog | Out-Host }
+            throw "msiexec install failed with exit code $($p.ExitCode)"
+          }
+          if (-not (Test-Path "$installDir\OpenSuite.exe")) { throw "OpenSuite.exe missing after MSI install" }
+          if (-not (Test-Path "$installDir\app\browser\chrome-win\chrome.exe")) { throw "Bundled browser missing after MSI install" }
+          if (-not (Test-Path $menuLink)) { throw "Start Menu shortcut missing at $menuLink" }
+
+          tools\smoke-test-windows.ps1 $installDir
+          if ((Get-Content -Raw $marker) -ne 'keep-me') { throw "User data in .opensuite was modified" }
+
+          $uninstallLog = Join-Path $env:TEMP 'opensuite-msi-uninstall.log'
+          $u = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$uninstallLog`""
+          if ($u.ExitCode -ne 0) {
+            if (Test-Path $uninstallLog) { Get-Content -Tail 80 $uninstallLog | Out-Host }
+            throw "msiexec uninstall failed with exit code $($u.ExitCode)"
+          }
+          if (Test-Path "$installDir\OpenSuite.exe") { throw "OpenSuite.exe still present after uninstall" }
+          if (Test-Path $menuLink) { throw "Start Menu shortcut still present after uninstall" }
+          if ((Get-Content -Raw $marker) -ne 'keep-me') { throw "User data in .opensuite was removed by uninstall" }
+          Remove-Item $marker -Force
+
+      # Kept even when a test above fails, so the packages can be looked at.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: opensuite-windows-x64
-          path: dist/opensuite-windows-x64.zip
+          path: |
+            dist/opensuite-windows-x64.zip
+            dist/opensuite-windows-x64.msi
           retention-days: 14
 
       - name: Attach to the release
@@ -59,5 +114,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
         run: |
-          gh release upload "$RELEASE" dist/opensuite-windows-x64.zip --repo "$GITHUB_REPOSITORY" --clobber
-          { sha256sum dist/opensuite-windows-x64.zip 2>/dev/null || shasum -a 256 dist/opensuite-windows-x64.zip; } | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release upload "$RELEASE" dist/opensuite-windows-x64.zip dist/opensuite-windows-x64.msi --repo "$GITHUB_REPOSITORY" --clobber
+          { sha256sum dist/opensuite-windows-x64.zip dist/opensuite-windows-x64.msi 2>/dev/null || shasum -a 256 dist/opensuite-windows-x64.zip dist/opensuite-windows-x64.msi; } | tee -a "$GITHUB_STEP_SUMMARY"

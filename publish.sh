@@ -3,13 +3,14 @@
 #
 # Nothing large is uploaded from this machine. The script makes a draft
 # release, and GitHub builds the Linux AppImage, the macOS disk image and the
-# Windows zip from the pushed commit, tests each end to end and attaches it to
-# the draft (the Linux app, macOS app and Windows app workflows). The draft
-# becomes public only with the second command, once all three files are there.
+# Windows packages (zip and MSI installer) from the pushed commit, tests each end
+# to end and attaches them to the draft (the Linux app, macOS app and Windows
+# app workflows). The draft becomes public only with the second command, once
+# all assets are there.
 #
 # The assets keep fixed names, so the permanent links
 #   https://github.com/scottsturrock/open-suite/releases/latest/download/opensuite-x86_64.appimage
-#   .../opensuite-macos-arm64.dmg   .../opensuite-windows-x64.zip
+#   .../opensuite-macos-arm64.dmg   .../opensuite-windows-x64.zip   .../opensuite-windows-x64.msi
 # always serve the newest release. The version is the release tag, and the app
 # shows it in its title bar and about box.
 #
@@ -20,7 +21,7 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
 REPO="scottsturrock/open-suite"
-ASSETS="opensuite-x86_64.appimage opensuite-macos-arm64.dmg opensuite-windows-x64.zip"
+ASSETS="opensuite-x86_64.appimage opensuite-macos-arm64.dmg opensuite-windows-x64.zip opensuite-windows-x64.msi"
 
 if [ "${1:-}" = "--publish" ]; then
     TS="${2:?usage: ./publish.sh --publish <timestamp>}"
