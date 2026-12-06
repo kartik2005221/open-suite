@@ -1,0 +1,246 @@
+# Build all release packages from one commit and one build identifier, test
+# each target end to end, generate SHA256SUMS and a CycloneDX 1.5 SBOM,
+# sign build provenance and SBOM attestations via GitHub Artifact Attestations,
+# and optionally create or update a draft GitHub release.
+#
+# Run by hand only (workflow_dispatch); never triggers on pull requests and never
+# publishes a non-draft release automatically. Preserves the permanent download
+# filenames used by publish.sh.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag and OPENSUITE_BUILD (YYYYMMDD-HHMMSS UTC; empty generates one timestamp for all platforms)"
+        required: false
+        default: ""
+      create_draft:
+        description: "Create or update a draft GitHub release and attach tested packages, SHA256SUMS, and SBOM"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.release || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Resolve unified release build timestamp
+        id: ver
+        env:
+          INPUT_RELEASE: ${{ inputs.release }}
+        run: |
+          TS="${INPUT_RELEASE:-$(date -u +%Y%m%d-%H%M%S)}"
+          [[ "$TS" =~ ^[0-9]{8}-[0-9]{6}$ ]] || {
+            echo "release must match YYYYMMDD-HHMMSS (e.g. 20261205-120000), got: $TS" >&2
+            exit 1
+          }
+          echo "version=$TS" >> "$GITHUB_OUTPUT"
+          echo "Unified release version: $TS (commit $GITHUB_SHA)"
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENSUITE_BUILD: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Fetch pinned JDK, scan engine, and browser
+        run: ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
+
+      - name: Package the Linux AppImage
+        run: ./package-appimage.sh
+
+      - name: Generate and validate CycloneDX 1.5 SBOM
+        run: |
+          python3 tools/generate-sbom.py \
+            --version "$OPENSUITE_BUILD" \
+            --commit "$GITHUB_SHA" \
+            --engine-dir engine \
+            --out "dist/opensuite-${OPENSUITE_BUILD}.cdx.json"
+          python3 tools/generate-sbom.py --verify "dist/opensuite-${OPENSUITE_BUILD}.cdx.json"
+
+      - name: Test the Linux AppImage end to end
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          sleep 2
+          DISPLAY=:99 tools/smoke-test-linux.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opensuite-linux-x86_64
+          path: dist/opensuite-x86_64.appimage
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opensuite-sbom
+          path: dist/opensuite-*.cdx.json
+          retention-days: 14
+
+  macos:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      OPENSUITE_BUILD: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Fetch pinned JDK, scan engine, and browser
+        run: ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
+
+      - name: Package the macOS disk image
+        run: ./package-macos.sh
+
+      - name: Test the macOS app end to end
+        run: tools/smoke-test-macos.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opensuite-macos-arm64
+          path: dist/opensuite-macos-arm64.dmg
+          retention-days: 14
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      OPENSUITE_BUILD: ${{ needs.prepare.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Fetch pinned JDK, scan engine, and browser
+        run: ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
+
+      - name: Package the Windows archive
+        run: ./package-windows.sh
+
+      - name: Test the Windows app end to end
+        shell: pwsh
+        run: tools\smoke-test-windows.ps1
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opensuite-windows-x64
+          path: dist/opensuite-windows-x64.zip
+          retention-days: 14
+
+  release:
+    needs: [prepare, linux, macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: downloaded
+
+      - name: Stage assets and generate verified SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          cp downloaded/opensuite-linux-x86_64/opensuite-x86_64.appimage release-assets/
+          cp downloaded/opensuite-macos-arm64/opensuite-macos-arm64.dmg release-assets/
+          cp downloaded/opensuite-windows-x64/opensuite-windows-x64.zip release-assets/
+          cp downloaded/opensuite-sbom/"opensuite-${VERSION}.cdx.json" release-assets/
+          (
+            cd release-assets
+            sha256sum \
+              opensuite-x86_64.appimage \
+              opensuite-macos-arm64.dmg \
+              opensuite-windows-x64.zip \
+              "opensuite-${VERSION}.cdx.json" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest SLSA build provenance for release bundles and SBOM
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/opensuite-x86_64.appimage
+            release-assets/opensuite-macos-arm64.dmg
+            release-assets/opensuite-windows-x64.zip
+            release-assets/opensuite-${{ needs.prepare.outputs.version }}.cdx.json
+            release-assets/SHA256SUMS.txt
+
+      - name: Attest CycloneDX SBOM predicate for release bundles
+        id: sbom_attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/opensuite-x86_64.appimage
+            release-assets/opensuite-macos-arm64.dmg
+            release-assets/opensuite-windows-x64.zip
+          sbom-path: release-assets/opensuite-${{ needs.prepare.outputs.version }}.cdx.json
+
+      - name: Verify generated attestation bundles with gh CLI
+        env:
+          BUNDLE_PROV: ${{ steps.provenance.outputs.bundle-path }}
+          BUNDLE_SBOM: ${{ steps.sbom_attest.outputs.bundle-path }}
+        run: |
+          gh attestation verify release-assets/opensuite-x86_64.appimage --bundle "$BUNDLE_PROV" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify release-assets/opensuite-x86_64.appimage --bundle "$BUNDLE_SBOM" --repo "$GITHUB_REPOSITORY" --predicate-type https://cyclonedx.org/bom
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: opensuite-release-${{ needs.prepare.outputs.version }}
+          path: release-assets/*
+          retention-days: 14
+          compression-level: 0
+
+      - name: Create or update draft release
+        if: inputs.create_draft || inputs.release != ''
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+            if [ "$is_draft" != "true" ]; then
+              echo "Refusing to modify non-draft release $VERSION" >&2
+              exit 1
+            fi
+          else
+            {
+              echo "Draft release \`$VERSION\` built from \`$GITHUB_SHA\`."
+              echo
+              echo "### SHA-256 Checksums"
+              echo '```'
+              cat release-assets/SHA256SUMS.txt
+              echo '```'
+              echo
+              echo "Provenance and CycloneDX SBOM attestations are attached via GitHub Artifact Attestations (\`gh attestation verify <file> --repo \$GITHUB_REPOSITORY\`)."
+            } > notes.md
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "Open Suite $VERSION" --notes-file notes.md
+          fi
+          gh release upload "$VERSION" \
+            release-assets/opensuite-x86_64.appimage \
+            release-assets/opensuite-macos-arm64.dmg \
+            release-assets/opensuite-windows-x64.zip \
+            "release-assets/opensuite-${VERSION}.cdx.json" \
+            release-assets/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber
