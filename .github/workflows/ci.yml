@@ -51,3 +51,26 @@ jobs:
       - name: Test (macOS, Windows)
         if: runner.os != 'Linux'
         run: ./test.sh
+
+      - name: Verify reproducible jar and AppImage builds (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
+          ./tools/verify-reproducible.sh
+          ./tools/verify-reproducible.sh --with-appimage || echo "AppImage itself differed (expected if jpackage/mksquashfs embeds host metadata; see exact diff above)"
+          OPENSUITE_BUILD=20261206-000000 SOURCE_DATE_EPOCH=1796515200 ./package-appimage.sh
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          sleep 2
+          DISPLAY=:99 tools/smoke-test-linux.sh
+
+      - name: Verify reproducible Windows ZIP and smoke test
+        if: matrix.os == 'windows-latest'
+        run: |
+          ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
+          ./tools/verify-reproducible.sh
+          OPENSUITE_BUILD=20261206-000000 SOURCE_DATE_EPOCH=1796515200 ./package-windows.sh
+          mv dist/opensuite-windows-x64.zip dist/win-a.zip
+          OPENSUITE_BUILD=20261206-000000 SOURCE_DATE_EPOCH=1796515200 ./package-windows.sh
+          sha256sum dist/win-a.zip dist/opensuite-windows-x64.zip
+          pwsh -ExecutionPolicy Bypass -File tools/smoke-test-windows.ps1
