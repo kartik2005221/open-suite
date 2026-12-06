@@ -17,9 +17,13 @@ on:
         required: false
         default: ""
 
-# Writing is needed only to attach the file to a release the maintainer named.
+# Writing is scoped to the dedicated attach job after build and smoke tests pass.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: macos-app-${{ inputs.release || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   dmg:
@@ -29,7 +33,7 @@ jobs:
       # The app shows its version; for a release that is the release's name.
       OPENSUITE_BUILD: ${{ inputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Fetch the pinned JDK, scan engine and browser
         run: ./fetch-jdk.sh && ./fetch-zap.sh && ./fetch-browser.sh
@@ -41,19 +45,31 @@ jobs:
         run: tools/smoke-test-macos.sh
 
       # Kept even when the test above fails, so the image can be looked at.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: opensuite-macos-arm64
           path: dist/opensuite-macos-arm64.dmg
           retention-days: 14
 
+  attach:
+    needs: dmg
+    if: success() && inputs.release != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: opensuite-macos-arm64
+          path: release-assets
+
       - name: Attach to the release
-        if: inputs.release != ''
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.release }}
         run: |
-          gh release upload "$RELEASE" dist/opensuite-macos-arm64.dmg --repo "$GITHUB_REPOSITORY" --clobber
-          { sha256sum dist/opensuite-macos-arm64.dmg 2>/dev/null || shasum -a 256 dist/opensuite-macos-arm64.dmg; } | tee -a "$GITHUB_STEP_SUMMARY"
+          test -f release-assets/opensuite-macos-arm64.dmg
+          gh release upload "$RELEASE" release-assets/opensuite-macos-arm64.dmg --repo "$GITHUB_REPOSITORY" --clobber
+          sha256sum release-assets/opensuite-macos-arm64.dmg | tee -a "$GITHUB_STEP_SUMMARY"

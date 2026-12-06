@@ -42,6 +42,40 @@ ok() { echo "ok   $*"; }
 [ -x "$JAVA" ] || fail "no JDK at $DIR/jdk (run ./fetch-jdk.sh)"
 "$APP" --appimage-version >/dev/null 2>&1 || true
 
+verify_appimage() {
+    local root="$WORK/extract/squashfs-root"
+    mkdir -p "$WORK/extract"
+    ( cd "$WORK/extract" && "$APP" --appimage-extract >/dev/null )
+    [ -x "$root/AppRun" ] || fail "AppRun missing or not executable inside AppImage"
+    [ -f "$root/OpenSuite.desktop" ] || fail "OpenSuite.desktop missing inside AppImage"
+    grep -q '^Type=Application$' "$root/OpenSuite.desktop" || fail "OpenSuite.desktop missing Type=Application"
+    grep -q '^Exec=OpenSuite$' "$root/OpenSuite.desktop" || fail "OpenSuite.desktop missing Exec=OpenSuite"
+    grep -q '^Icon=opensuite$' "$root/OpenSuite.desktop" || fail "OpenSuite.desktop missing Icon=opensuite"
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "$root/OpenSuite.desktop" || fail "OpenSuite.desktop failed desktop-file-validate"
+    fi
+    [ -s "$root/opensuite.png" ] || fail "opensuite.png missing or empty inside AppImage"
+    [ -x "$root/usr/bin/OpenSuite" ] || fail "usr/bin/OpenSuite missing inside AppImage"
+    [ -x "$root/usr/lib/browser/chrome-linux/chrome" ] || fail "bundled chrome missing inside AppImage"
+    [ -x "$root/usr/lib/browser/chromedriver" ] || fail "bundled chromedriver missing inside AppImage"
+    [ -z "$(find "$root" -perm /6000 -print -quit)" ] || fail "unexpected setuid/setgid file inside AppImage"
+    if command -v readelf >/dev/null 2>&1; then
+        local arch_want max_glibc
+        case "$(uname -m)" in
+            x86_64) arch_want="Advanced Micro Devices X86-64" ;;
+            aarch64) arch_want="AArch64" ;;
+            *) arch_want="$(uname -m)" ;;
+        esac
+        readelf -h "$APP" | grep -q "Machine:.*${arch_want}" || fail "AppImage ELF architecture mismatch (expected $arch_want)"
+        max_glibc="$(readelf -V "$root/usr/lib/runtime/bin/java" "$root/usr/bin/OpenSuite" 2>/dev/null \
+            | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1 || true)"
+        echo "info bundled runtime max GLIBC symbol: ${max_glibc:-unknown}"
+    fi
+    rm -rf "$WORK/extract"
+    ok "AppImage integrity verified"
+}
+verify_appimage
+
 # A target with a reflected parameter and a link only JavaScript creates.
 cat > "$WORK/target.py" <<'EOF'
 import http.server, sys, urllib.parse
