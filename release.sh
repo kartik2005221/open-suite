@@ -15,6 +15,8 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
+# shellcheck disable=SC1091
+. "$DIR/tools/repro-env.sh"
 
 # Prefer the pinned portable JDK (fetch-jdk.sh) so the release bytecode matches
 # the runtime the AppImage bundles. Falls back to the system JDK if jdk/ is absent.
@@ -25,9 +27,19 @@ fi
 
 # OPENSUITE_BUILD names the build instead, so a package made later for a
 # published release (the macOS app) carries that release's own identifier.
-TS="${OPENSUITE_BUILD:-$(date -u +%Y%m%d-%H%M%S)}"
+# When SOURCE_DATE_EPOCH is unset, derive it from the UTC build timestamp so
+# repeated builds of the same OPENSUITE_BUILD pack identical archive timestamps.
+if [ -n "${OPENSUITE_BUILD:-}" ]; then
+    TS="$OPENSUITE_BUILD"
+elif [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    TS="$(repro_epoch_to_ts "$SOURCE_DATE_EPOCH")"
+else
+    TS="$(date -u +%Y%m%d-%H%M%S)"
+fi
 [[ "$TS" =~ ^[0-9]{8}-[0-9]{6}$ ]] || { echo "OPENSUITE_BUILD must look like 20261019-085441, not $TS" >&2; exit 1; }
-echo "Release build $TS (UTC)"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(repro_ts_to_epoch "$TS")}"
+JAR_DATE="$(repro_epoch_to_iso "$SOURCE_DATE_EPOCH")"
+echo "Release build $TS (UTC, epoch $SOURCE_DATE_EPOCH)"
 
 # Start from an empty build/ so nothing left by an earlier build or by the
 # AppImage packaging (its runtime and staging directories live under build/)
@@ -38,7 +50,8 @@ mkdir -p build dist
 # Java's class path is joined with ";" on Windows (Git Bash there) and ":" elsewhere.
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) S=';' ;; *) S=':' ;; esac
 echo "Compiling..."
-javac -d build -cp "lib/*${S}build" $(find src -name '*.java')
+SRCS=(); while IFS= read -r f; do SRCS+=("$f"); done < <(find src -name '*.java' | LC_ALL=C sort)
+javac -d build -cp "lib/*${S}build" "${SRCS[@]}"
 
 echo "Copying resources..."
 mkdir -p build/opensuite/ui/icons
@@ -51,18 +64,14 @@ echo "Unpacking vendored jars..."
 if ls engine/zap-*.jar >/dev/null 2>&1; then
     echo "Embedding scan engine..."
     mkdir -p build/opensuite/engine
-    # zip when it is installed; otherwise the JDK's own jar tool, which writes
-    # the same format (M: no manifest) and is always present for a build.
-    if command -v zip >/dev/null 2>&1; then
-        ( cd engine && zip -qr -1 "$DIR/build/opensuite/engine/engine.zip" . )
-    else
-        jar cfM "$DIR/build/opensuite/engine/engine.zip" -C engine .
-    fi
+    # Pack engine.zip deterministically with the JDK's own jar tool (no manifest,
+    # sorted entries, fixed --date) so all platforms produce identical bytes.
+    repro_jar_dir "$DIR/engine" "$DIR/build/opensuite/engine/engine.zip" "$JAR_DATE"
     ZV="$(ls engine/zap-*.jar | head -1 | sed -E 's#.*/zap-([0-9.]+)\.jar#\1#')"
     printf '%s' "$ZV" > build/opensuite/engine/VERSION
     # What is in the engine, add-ons included: a copy unpacked from an earlier
     # build is replaced when this differs, even if the engine version is the same.
-    ( cd engine && ls zap-*.jar plugin/*.zap | sort | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16 ) > build/opensuite/engine/CONTENTS
+    ( cd engine && ls zap-*.jar plugin/*.zap | LC_ALL=C sort | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16 ) > build/opensuite/engine/CONTENTS
     echo "  engine $ZV embedded ($(du -h build/opensuite/engine/engine.zip | cut -f1))"
 else
     echo "WARNING: no engine/ present. Run ./fetch-zap.sh first, or the release jar"
@@ -73,7 +82,7 @@ printf 'Main-Class: opensuite.ui.Main\nImplementation-Version: %s\n' "$TS" > dis
 OUT="dist/opensuite_${TS}.jar"
 # Each dated jar is about 150 MB: keep the three newest and drop the rest.
 ls -t dist/opensuite_*.jar 2>/dev/null | tail -n +3 | while read -r old; do rm -f "$old"; done
-jar cfm "$OUT" dist/.manifest.txt -C build .
+repro_jar_dir "$DIR/build" "$DIR/$OUT" "$JAR_DATE" "$DIR/dist/.manifest.txt"
 rm -f dist/.manifest.txt
 
 echo

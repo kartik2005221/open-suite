@@ -21,6 +21,7 @@ public class StripAddonAi {
     static final Pattern LEFT = Pattern.compile("authhelper/llm|openapi/llm|addon/llm|AiAssist|AiAuth|[Ll]lm\\b|LLM|\\bAI\\b");
 
     public static void main(String[] args) throws Exception {
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         Path file = Path.of(args[0]);
         Path out = Path.of(args[0] + ".tmp");
         int dropped = 0;

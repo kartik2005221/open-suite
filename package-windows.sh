@@ -14,6 +14,8 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
+# shellcheck disable=SC1091
+. "$DIR/tools/repro-env.sh"
 
 case "$(uname -s)-$(uname -m)" in
     MINGW*-x86_64|MSYS*-x86_64) ;;
@@ -73,8 +75,8 @@ rm -f "$APP/app/browser/chrome-win/interactive_ui_tests.exe"
 echo ">> zip"
 mkdir -p dist
 rm -f dist/.opensuite-windows-x64.new.zip
-# The JDK's own jar tool writes a plain zip (M: no manifest) and is always here.
-( cd "$OUT" && jar cfM "$DIR/dist/.opensuite-windows-x64.new.zip" OpenSuite )
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(repro_ts_to_epoch "$TS")}"
+repro_jar_dir "$OUT" "$DIR/dist/.opensuite-windows-x64.new.zip" "$(repro_epoch_to_iso "$SOURCE_DATE_EPOCH")" "" OpenSuite
 mv -f dist/.opensuite-windows-x64.new.zip dist/opensuite-windows-x64.zip
 
 echo

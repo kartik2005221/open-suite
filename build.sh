@@ -17,8 +17,9 @@ rm -rf build && mkdir -p build dist
 if ls engine/zap-*.jar >/dev/null 2>&1; then tools/build-gate.sh engine; fi
 # Java's class path is joined with ";" on Windows (Git Bash there) and ":" elsewhere.
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) S=';' ;; *) S=':' ;; esac
+export LC_ALL=C TZ=UTC
 echo "Compiling..."
-SRCS=(); while IFS= read -r f; do SRCS+=("$f"); done < <(find src -name '*.java')
+SRCS=(); while IFS= read -r f; do SRCS+=("$f"); done < <(find src -name '*.java' | LC_ALL=C sort)
 javac -d build -cp "lib/*${S}build" "${SRCS[@]}"
 echo "Copying resources..."
 mkdir -p build/opensuite/ui/icons

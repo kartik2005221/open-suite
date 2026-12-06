@@ -11,6 +11,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
 source "$DIR/tools/versions"
+# shellcheck disable=SC1091
+. "$DIR/tools/repro-env.sh"
 
 # The AppImage runtime must be built from the pinned portable JDK (old glibc),
 # or the packaged app only starts on machines as new as the build host (it quits
@@ -24,6 +26,8 @@ echo ">> building the self-contained release jar"
 ./release.sh
 JAR="$(ls -t dist/opensuite_*.jar | head -1)"
 JARNAME="$(basename "$JAR")"
+TS="${JARNAME#opensuite_}"; TS="${TS%.jar}"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(repro_ts_to_epoch "$TS")}"
 
 # appimagetool is executed as part of this build, so it is fetched pinned to
 # the version and sha256 in tools/versions and cached per version under
@@ -159,6 +163,7 @@ if [ "$got" != "$APPIMAGE_RUNTIME_SHA256" ]; then
 fi
 
 echo ">> packing the AppImage"
+repro_clamp_tree "$DIR/AppDir" "$SOURCE_DATE_EPOCH"
 # Packed beside the old file and then moved over it in one step, so a copy of
 # the old one that is running keeps the file it was started from.
 rm -f dist/.opensuite-x86_64.appimage.new

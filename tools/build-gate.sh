@@ -7,6 +7,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck disable=SC1091
 . "$DIR/tools/versions"
+# shellcheck disable=SC1091
+. "$DIR/tools/repro-env.sh"
 DEST="${1:-$DIR/engine}"
 ZAP="$(ls "$DEST"/zap-*.jar 2>/dev/null | head -1)"
 [ -n "$ZAP" ] || { echo "No engine in $DEST: run fetch-zap.sh first" >&2; exit 1; }
@@ -20,8 +22,9 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 # On Windows Java is handed Windows names: Git Bash does not translate a list joined with ';'.
 CPZAP="$ZAP"; CPLIB="$DEST/lib"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) S=';'; CPZAP="$(cygpath -m "$ZAP")"; CPLIB="$(cygpath -m "$DEST/lib")" ;; *) S=':' ;; esac
-"$JAVAC" --release 17 -nowarn -d "$tmp" -cp "$CPZAP${S}$CPLIB/*" $(find "$SRC" -name '*.java')
+SRCS=(); while IFS= read -r f; do SRCS+=("$f"); done < <(find "$SRC" -name '*.java' | LC_ALL=C sort)
+"$JAVAC" --release 17 -nowarn -d "$tmp" -cp "$CPZAP${S}$CPLIB/*" "${SRCS[@]}"
 sed "s/@VERSION@/${OPENSUITE_GATE_VERSION}/" "$SRC/ZapAddOn.xml" > "$tmp/ZapAddOn.xml"
 rm -f "$DEST"/plugin/opensuitegate-*.zap
-"$JAR" cfM "$OUT" -C "$tmp" .
+PATH="$(dirname "$JAR"):$PATH" repro_jar_dir "$tmp" "$OUT" "$(repro_epoch_to_iso "${SOURCE_DATE_EPOCH:-1767225600}")"
 echo "Engine add-on built: $(basename "$OUT")"
