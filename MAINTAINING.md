@@ -333,8 +333,12 @@ box, and it is the release tag.
 
 ## Known limitations and scope
 
-- **Linux x86_64, Apple Silicon macOS and 64-bit Windows only.** The release is an x86_64 Linux
-  AppImage, an arm64 macOS disk image and an x64 Windows zip. There are no Intel Mac or Linux ARM builds. The code is
+- **Linux x86_64, Apple Silicon macOS and 64-bit Windows releases.** The release is an x86_64 Linux
+  AppImage, an arm64 macOS disk image and an x64 Windows zip. There are no Intel Mac builds.
+  Linux ARM64 (`aarch64`) is tested in CI and supports `./fetch-jdk.sh`, `./build.sh`, `./test.sh`,
+  and `./release.sh` (using a system Chromium/chromedriver), whereas no standalone ARM64 AppImage is
+  packaged yet because `chromium-browser-snapshots` has no `Linux_ARM64` build and Chrome for
+  Testing carries Google Chrome Terms of Service (`ABOUT`) rather than open-source BSD Chromium. The code is
   portable Java, but the packaging, the bundled runtime and the browser are
   pinned per platform.
 - **The AppImage requires glibc 2.17 or newer** (see above), which covers

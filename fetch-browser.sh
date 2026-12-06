@@ -27,6 +27,9 @@ case "$(uname -s)-$(uname -m)" in
         PLAT=Win_x64; REV="$CHROMIUM_REVISION_WINDOWS"; NAME=chrome-win; DRV=chromedriver_win32
         CHROME_SHA="$CHROMIUM_CHROME_SHA256_WINDOWS"; DRIVER_SHA="$CHROMIUM_DRIVER_SHA256_WINDOWS"; BIN=chrome.exe
         DRVBIN=chromedriver.exe ;;
+    Linux-aarch64)
+        echo "No open-source Chromium snapshot is published for Linux aarch64 (chromium-browser-snapshots/Linux_ARM64 returns 404, and Chrome for Testing is under Google Chrome Terms of Service). Install system chromium and chromium-driver locally instead." >&2
+        exit 1 ;;
     *) echo "No pinned Chromium for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 DRVBIN="${DRVBIN:-chromedriver}"

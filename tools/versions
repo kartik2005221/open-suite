@@ -69,6 +69,8 @@ ZAP_ADDON_GRAPHQL_SHA256=7bbf1607228556063825964ac842863a97f01b21fbe11013e94f8fe
 # so every machine fetches the same bytes.
 JDK_VERSION=25.0.5.1+2
 JDK_SHA256=760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
+# The same release for 64-bit ARM Linux (aarch64).
+JDK_SHA256_LINUX_ARM=c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984
 # The same release for 64-bit Windows, used to build the Windows package.
 JDK_SHA256_WINDOWS=849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b
 # The same release for Apple Silicon macOS (aarch64), used to build the .app.
